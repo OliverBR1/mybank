@@ -1,0 +1,45 @@
+# Runs against its own disposable Floci, so it never touches the development one.
+name: mybank-smoke
+
+services:
+  floci:
+    extends:
+      file: ../compose.yaml
+      service: floci
+    ports: !reset []
+    environment:
+      FLOCI_SERVICES_DOCKER_NETWORK: mybank-smoke_default
+
+  apply:
+    image: hashicorp/terraform:1.17.3
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["terraform init -input=false && terraform apply -auto-approve -input=false"]
+    working_dir: /terraform
+    environment:
+      # Keeps state out of the repository, and the provider cached between runs.
+      TF_DATA_DIR: /tmp/terraform
+      TF_CLI_ARGS_apply: -state=/tmp/terraform.tfstate
+    volumes:
+      - terraform-data:/tmp/terraform
+      - ./terraform:/terraform
+      - ./lambda/target:/lambda:ro
+    depends_on:
+      floci:
+        condition: service_healthy
+
+  verify:
+    image: amazon/aws-cli:2.44.10
+    entrypoint: ["/bin/bash", "/verify.sh"]
+    environment:
+      AWS_ENDPOINT_URL: http://floci:4566
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    volumes:
+      - ./verify.sh:/verify.sh:ro
+    depends_on:
+      apply:
+        condition: service_completed_successfully
+
+volumes:
+  terraform-data:
