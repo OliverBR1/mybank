@@ -9,9 +9,10 @@ Banco digital de estudo, com dinheiro fictício.
 | `gateway` | Entrada única do sistema: login, sessão e rotas para os serviços (Spring Cloud Gateway) |
 | `services/users` | Serviço de cadastro e perfil (Java 21, Spring Boot) |
 | `services/accounts` | Serviço de contas, transferências e extrato (Java 21, Spring Boot) |
+| `lambdas/notifications` | Lambda que avisa por e-mail sobre transferências (Java 21, sem Spring) |
 | `contracts` | Exemplos dos eventos trocados entre os serviços, usados nos testes dos dois lados |
 | `infra` | Ambiente local em Docker Compose e realm do Keycloak |
-| `infra/terraform` | Tópicos e filas da mensageria |
+| `infra/terraform` | Tópicos, filas e Lambda da mensageria |
 | `infra/smoke-test` | Teste do fluxo SNS → SQS → Lambda → DLQ no Floci |
 
 ## Requisitos
@@ -27,6 +28,7 @@ JDK 21 (com `JAVA_HOME` definido) e Docker. O Terraform roda em contêiner.
 ## Ambiente local
 
 ```
+./mvnw package -DskipTests
 docker compose -f infra/compose.yaml up -d --wait
 docker compose -f infra/compose.yaml down
 ```
@@ -40,9 +42,10 @@ docker compose -f infra/compose.yaml down
 
 As senhas padrão estão em `infra/compose.yaml` e servem só para desenvolvimento. Para trocá-las,
 defina as variáveis em `infra/.env` antes da primeira subida: os bancos só são criados uma vez.
-O Terraform cria os tópicos e as filas no Floci depois que o ambiente sobe, o que leva cerca de um minuto (mais na
-primeira vez, por causa do download). O Floci guarda tudo em memória: se ele reiniciar, rode o `up` de novo. Os
-serviços podem ser iniciados antes disso, porque tentam de novo até a mensageria responder.
+O primeiro comando gera o JAR da Lambda. O Terraform cria os tópicos, as filas e a Lambda no Floci depois que o
+ambiente sobe, o que leva cerca de um minuto (mais na primeira vez, por causa do download). O Floci guarda tudo em
+memória: se ele reiniciar, rode o `up` de novo. Os serviços podem ser iniciados antes disso, porque tentam de novo até
+a mensageria responder.
 
 ## Gateway
 
@@ -145,14 +148,42 @@ Idempotency-Key: 3f0c2a51-6f0e-4a43-9d1b-0d7c5b8e2a10
   resultam em 422.
 - **Consistência:** os dois saldos, os dois lançamentos e o evento são gravados na mesma transação, com as duas contas
   bloqueadas sempre na mesma ordem.
-- **Evento:** cada transferência publica `TransferCompleted` no SNS, pela tabela `outbox`, como em `users`. Ainda não
-  há fila nesse tópico: ela virá com a Lambda de notificação.
+- **Evento:** cada transferência publica `TransferCompleted` no SNS, pela tabela `outbox`, como em `users`. Quem o
+  recebe é a Lambda `notifications`.
 
 ### Extrato
 
 `GET /accounts/me/statement?from=2026-12-01&to=2026-12-31&page=0&size=20` devolve os lançamentos do mais novo para o
 mais antigo. Todos os parâmetros são opcionais. Os dois dias entram no período, no horário de Brasília, e cada página
 tem até 100 lançamentos.
+
+## Lambda `notifications`
+
+Avisa por e-mail quem enviou e quem recebeu cada transferência: `accounts` → SNS → SQS → Lambda → e-mail. No ambiente
+local, os e-mails caem no Mailpit, em http://localhost:8025. Cada pessoa vê o nome da outra só em parte ("Maria S.").
+
+O Terraform instala a Lambda a partir do JAR. Depois de mudar o código, gere o JAR e atualize a mensageria:
+
+```
+./mvnw -pl lambdas/notifications package
+docker compose -f infra/compose.yaml up -d messaging
+```
+
+Sem o JAR, o resto do ambiente sobe normalmente, e os eventos esperam na fila até a Lambda ser instalada.
+
+- **Repetições:** a tabela `notifications-sent`, no DynamoDB, guarda por 30 dias o que já foi enviado, e um evento
+  repetido não gera outro e-mail. Se a Lambda parar entre enviar e registrar, a pessoa pode receber o aviso duas vezes,
+  o que é melhor do que não receber nenhum.
+- **Falhas:** só as mensagens que falharam voltam para a fila, a cada 3 minutos. Depois de cinco falhas, elas vão para
+  a fila `notifications-transfer-completed-dlq`. Se só uma das pessoas foi avisada, a nova tentativa avisa só a outra.
+- **Logs:** ficam no grupo `/aws/lambda/notifications`, em JSON, com o mesmo ID de correlação do pedido e sem nomes
+  nem e-mails.
+
+Para conferir o caminho completo com o ambiente no ar, use o Git Bash ou outro terminal Unix:
+
+```
+sh infra/verify-notifications.sh
+```
 
 ## Teste de mensageria
 

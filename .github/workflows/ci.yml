@@ -29,9 +29,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+      # The tests run in the build job.
+      - run: sh ./mvnw -B -pl lambdas/notifications package -DskipTests
       - run: docker compose -f infra/compose.yaml up -d --wait --quiet-pull
-      # "up" does not wait for Terraform to finish creating the topics and queues.
+      # "up" does not wait for Terraform to finish creating the topics, queues and Lambda.
       - run: test "$(docker wait mybank-messaging-1)" = 0
+      - run: sh infra/verify-notifications.sh
       - if: failure()
         run: docker compose -f infra/compose.yaml logs
 

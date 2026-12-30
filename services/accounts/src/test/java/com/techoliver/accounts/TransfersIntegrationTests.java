@@ -76,7 +76,7 @@ class TransfersIntegrationTests extends IntegrationTest {
         var message = eventsFor(transferId).getFirst();
 
         var event = JSON.readValue(message.body(), Map.class);
-        // The notifications Lambda will check that it can read the same example.
+        // The notifications Lambda checks that it can read the same example.
         var example = JSON.readValue(Files.readString(Path.of("../../contracts/transfer-completed.json")), Map.class);
         assertThat(event.keySet()).isEqualTo(example.keySet());
         assertThat(((Map<?, ?>) event.get("sender")).keySet())

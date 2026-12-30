@@ -75,25 +75,33 @@ services:
       # Required to run Lambdas. It gives Floci control over the local Docker.
       - /var/run/docker.sock:/var/run/docker.sock
 
-  # Creates the topics and queues, then stops. Floci forgets them when it restarts, so run "up" again.
+  # Creates the topics, queues and Lambdas, then stops. Floci forgets them when it restarts, so run "up" again.
+  # Also run it again after building a new version of a Lambda.
   messaging:
     image: hashicorp/terraform:1.17.3
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["terraform init -input=false && terraform apply -auto-approve -input=false"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      # The state lives in a bucket inside Floci, which Terraform does not create by itself. Without the pause,
+      # nc would leave before the answer.
+      - |
+        { printf 'PUT /terraform-state HTTP/1.1\r\nHost: floci\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'; sleep 1; } |
+          nc -w 10 floci 4566 | head -n 1
+        terraform init -input=false -reconfigure
+        terraform apply -auto-approve -input=false
     working_dir: /terraform
     environment:
-      # Keeps the provider cached between runs, but not the state: looking for resources that Floci has
-      # forgotten takes longer than creating them, and creating one that exists changes nothing.
+      # Keeps the provider cached between runs.
       TF_DATA_DIR: /tmp/terraform
-      TF_CLI_ARGS_apply: -state=/state/local.tfstate
-    tmpfs:
-      - /state
     volumes:
       - terraform-data:/tmp/terraform
       - ./terraform:/terraform
+      # The whole folder, because "target" only exists after the build.
+      - ../lambdas/notifications:/lambdas/notifications:ro
     depends_on:
       floci:
         condition: service_healthy
+      mailpit:
+        condition: service_started
 
 volumes:
   postgres-data:
