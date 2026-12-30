@@ -6,6 +6,7 @@ Banco digital de estudo, com dinheiro fictício.
 
 | Pasta | Conteúdo |
 |---|---|
+| `gateway` | Entrada única do sistema: login, sessão e rotas para os serviços (Spring Cloud Gateway) |
 | `services/users` | Serviço de cadastro e perfil (Java 21, Spring Boot) |
 | `infra` | Ambiente local em Docker Compose e realm do Keycloak |
 | `infra/smoke-test` | Teste do fluxo SNS → SQS → Lambda → DLQ no Floci |
@@ -38,9 +39,35 @@ As senhas padrão estão em `infra/compose.yaml` e servem só para desenvolvimen
 defina as variáveis em `infra/.env` antes da primeira subida: os bancos só são criados uma vez.
 O Floci guarda tudo em memória, então filas e tópicos somem quando ele reinicia.
 
+## Gateway
+
+É a única entrada para os serviços, em http://localhost:8080. Com o ambiente local e o serviço `users` no ar:
+
+```
+./mvnw -pl gateway spring-boot:run
+```
+
+| Rota | Acesso | Resultado |
+|---|---|---|
+| `GET /oauth2/authorization/keycloak` | Público | Abre a tela de login do Keycloak |
+| `POST /logout` | Com CSRF | Encerra a sessão no gateway e no Keycloak (204) |
+| `POST /api/users` | Público, com CSRF | Encaminha para `POST /users` |
+| `/api/users/**` | Com sessão | Encaminha para o serviço `users` |
+| `GET /actuator/health` | Público | Informa se o gateway está no ar |
+
+- **Sessão:** o login fica no cookie `MYBANK_SESSION`, que o JavaScript não lê. Os tokens do Keycloak ficam
+  no gateway, que os renova e envia aos serviços. A sessão acaba após 15 minutos sem uso.
+- **CSRF:** todo `POST`, `PUT`, `PATCH` ou `DELETE` precisa repetir o valor do cookie `XSRF-TOKEN` no cabeçalho
+  `X-XSRF-TOKEN`. O cookie chega na primeira resposta do gateway.
+- **Sem login:** a API responde 401, sem redirecionar.
+- **Depois do login:** o navegador vai para `HOME_URL`, por enquanto `/api/users/me`.
+
+As sessões ficam na memória: reiniciar o gateway encerra todas, e mais de uma instância exigiria um armazenamento
+compartilhado.
+
 ## Serviço `users`
 
-Com o ambiente local no ar, o serviço responde em http://localhost:8082:
+Com o ambiente local no ar, o serviço responde em http://localhost:8082. Para o navegador, ele fica atrás do gateway:
 
 ```
 ./mvnw -pl services/users spring-boot:run

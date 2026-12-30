@@ -34,6 +34,7 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       KC_HEALTH_ENABLED: "true"
       USERS_SERVICE_CLIENT_SECRET: ${USERS_SERVICE_CLIENT_SECRET:-users-service}
+      GATEWAY_CLIENT_SECRET: ${GATEWAY_CLIENT_SECRET:-gateway}
     ports:
       # 8080 is reserved for the gateway.
       - "127.0.0.1:8081:8080"

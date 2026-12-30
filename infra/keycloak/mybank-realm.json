@@ -10,6 +10,7 @@
   "resetPasswordAllowed": true,
   "bruteForceProtected": true,
   "passwordPolicy": "length(8) and maxLength(128)",
+  "ssoSessionIdleTimeout": 900,
   "internationalizationEnabled": true,
   "supportedLocales": ["pt-BR"],
   "defaultLocale": "pt-BR",
@@ -31,6 +32,27 @@
       "directAccessGrantsEnabled": false,
       "fullScopeAllowed": false,
       "defaultClientScopes": ["basic", "roles", "kc-admin-api"],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "gateway",
+      "name": "MyBank",
+      "description": "Logs people in and keeps their tokens on the server",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${GATEWAY_CLIENT_SECRET}",
+      "baseUrl": "${GATEWAY_URL:http://localhost:8080}/oauth2/authorization/keycloak",
+      "redirectUris": ["${GATEWAY_URL:http://localhost:8080}/login/oauth2/code/keycloak"],
+      "webOrigins": [],
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "defaultClientScopes": ["basic"],
       "optionalClientScopes": []
     }
   ],
