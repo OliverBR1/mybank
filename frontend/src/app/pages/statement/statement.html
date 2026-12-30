@@ -1,0 +1,47 @@
+<h1>Extrato</h1>
+
+<form [formGroup]="form" (ngSubmit)="filter()">
+  <mat-form-field appearance="outline" subscriptSizing="dynamic" floatLabel="always">
+    <mat-label>De</mat-label>
+    <input matInput type="date" formControlName="from" />
+  </mat-form-field>
+  <mat-form-field appearance="outline" subscriptSizing="dynamic" floatLabel="always">
+    <mat-label>Até</mat-label>
+    <input matInput type="date" formControlName="to" />
+  </mat-form-field>
+  <div class="actions">
+    <button matButton="tonal" type="submit">Filtrar</button>
+    @if (filtered()) {
+      <button matButton type="button" (click)="clear()">Limpar</button>
+    }
+  </div>
+</form>
+
+<div class="progress">
+  @if (resource.isLoading()) {
+    <mat-progress-bar mode="indeterminate" aria-label="Carregando extrato" />
+  }
+</div>
+
+@if (problem(); as problem) {
+  <app-notice kind="error">
+    {{ problem.message }}
+    @if (!problem.refused) {
+      <button matButton type="button" (click)="resource.reload()">Tentar de novo</button>
+    }
+  </app-notice>
+} @else if (statement(); as statement) {
+  @if (statement.totalItems > 0) {
+    <app-entry-list [entries]="statement.items" />
+    <mat-paginator
+      aria-label="Páginas do extrato"
+      hidePageSize
+      [length]="statement.totalItems"
+      [pageSize]="statement.size"
+      [pageIndex]="statement.page"
+      (page)="goTo($event.pageIndex)"
+    />
+  } @else {
+    <p class="muted">Nenhuma movimentação neste período.</p>
+  }
+}

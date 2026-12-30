@@ -10,6 +10,7 @@ Banco digital de estudo, com dinheiro fictício.
 | `services/users` | Serviço de cadastro e perfil (Java 21, Spring Boot) |
 | `services/accounts` | Serviço de contas, transferências e extrato (Java 21, Spring Boot) |
 | `lambdas/notifications` | Lambda que avisa por e-mail sobre transferências (Java 21, sem Spring) |
+| `frontend` | Site: cadastro, saldo, transferências e extrato (Angular) |
 | `contracts` | Exemplos dos eventos trocados entre os serviços, usados nos testes dos dois lados |
 | `infra` | Ambiente local em Docker Compose e realm do Keycloak |
 | `infra/terraform` | Tópicos, filas e Lambda da mensageria |
@@ -17,7 +18,8 @@ Banco digital de estudo, com dinheiro fictício.
 
 ## Requisitos
 
-JDK 21 (com `JAVA_HOME` definido) e Docker. O Terraform roda em contêiner.
+JDK 21 (com `JAVA_HOME` definido) e Docker. O Terraform e o build do site rodam em contêiner. O Node 24 só é
+necessário para desenvolver o site.
 
 ## Build e testes
 
@@ -29,9 +31,12 @@ JDK 21 (com `JAVA_HOME` definido) e Docker. O Terraform roda em contêiner.
 
 ```
 ./mvnw package -DskipTests
-docker compose -f infra/compose.yaml up -d --wait
+docker compose -f infra/compose.yaml up -d --build --wait
 docker compose -f infra/compose.yaml down
 ```
+
+Depois, inicie `users`, `accounts` e o gateway, cada um em um terminal, com os comandos das seções abaixo. O MyBank abre
+em **http://localhost:8080**.
 
 | Serviço | Endereço |
 |---|---|
@@ -39,6 +44,7 @@ docker compose -f infra/compose.yaml down
 | Keycloak | http://localhost:8081 |
 | Mailpit | http://localhost:8025 (SMTP em `localhost:1025`) |
 | Floci (AWS) | http://localhost:4566 |
+| Arquivos do site (abra pelo gateway) | http://localhost:4200 |
 
 As senhas padrão estão em `infra/compose.yaml` e servem só para desenvolvimento. Para trocá-las,
 defina as variáveis em `infra/.env` antes da primeira subida: os bancos só são criados uma vez.
@@ -49,7 +55,7 @@ a mensageria responder.
 
 ## Gateway
 
-É a única entrada para os serviços, em http://localhost:8080. Com o ambiente local e os serviços no ar:
+É a única entrada para o site e os serviços, em http://localhost:8080. Com o ambiente local e os serviços no ar:
 
 ```
 ./mvnw -pl gateway spring-boot:run
@@ -63,13 +69,15 @@ a mensageria responder.
 | `/api/users/**` | Com sessão | Encaminha para o serviço `users` |
 | `/api/accounts/**` | Com sessão | Encaminha para o serviço `accounts` |
 | `GET /actuator/health` | Público | Informa se o gateway está no ar |
+| `GET` em qualquer outro endereço | Público | Entrega o site, que vem de `SITE_URL` |
 
 - **Sessão:** o login fica no cookie `MYBANK_SESSION`, que o JavaScript não lê. Os tokens do Keycloak ficam
   no gateway, que os renova e envia aos serviços. A sessão acaba após 15 minutos sem uso.
 - **CSRF:** todo `POST`, `PUT`, `PATCH` ou `DELETE` precisa repetir o valor do cookie `XSRF-TOKEN` no cabeçalho
   `X-XSRF-TOKEN`. O cookie chega na primeira resposta do gateway.
 - **Sem login:** a API responde 401, sem redirecionar.
-- **Depois do login:** o navegador vai para `HOME_URL`, por enquanto `/api/users/me`.
+- **Depois do login:** o navegador vai para `HOME_URL` (`/inicio`) ou, se o login falhar, para `LOGIN_ERROR_URL`.
+- **Mesmo endereço:** o site e a API saem do gateway, então o cookie funciona sem liberar a API para outros sites (CORS).
 
 As sessões ficam na memória: reiniciar o gateway encerra todas, e mais de uma instância exigiria um armazenamento
 compartilhado.
@@ -184,6 +192,47 @@ Para conferir o caminho completo com o ambiente no ar, use o Git Bash ou outro t
 ```
 sh infra/verify-notifications.sh
 ```
+
+## Site
+
+Feito em Angular com Angular Material, em `frontend`. O Compose o constrói e o serve com nginx. Depois de mudar o código:
+
+```
+docker compose -f infra/compose.yaml up -d --build frontend
+```
+
+| Página | Conteúdo |
+|---|---|
+| `/` | Apresentação, com entrada e cadastro |
+| `/cadastro` | Cadastro. O login usa a tela do Keycloak |
+| `/inicio` | Saldo, número da conta e últimas movimentações |
+| `/transferir` | Transferência, com confirmação de quem recebe |
+| `/extrato` | Extrato em páginas, com filtro por período |
+
+- **Conta nova:** enquanto a conta não existe, as páginas mostram "Estamos criando sua conta" e tentam de novo sozinhas.
+- **Resposta perdida:** se a conexão cair durante uma transferência, repetir o envio usa a mesma `Idempotency-Key`, e o
+  dinheiro sai uma vez só.
+- **Validação:** as regras ficam nos serviços. O site mostra a mensagem de cada campo que eles devolvem.
+- **Segurança:** uma Content-Security-Policy só permite scripts do próprio site.
+
+Para desenvolver com atualização automática, troque o contêiner pelo servidor do Angular e continue usando
+http://localhost:8080:
+
+```
+docker compose -f infra/compose.yaml stop frontend
+cd frontend
+npm ci
+npm start
+```
+
+| Comando, em `frontend` | Resultado |
+|---|---|
+| `npm test` | Testes unitários |
+| `npm run e2e` | Teste ponta a ponta em um navegador, com todo o ambiente no ar |
+| `npm run format` | Formata o código |
+
+O teste ponta a ponta cadastra duas pessoas fictícias no ambiente local e precisa do navegador, instalado uma vez com
+`npx playwright install chromium`.
 
 ## Teste de mensageria
 

@@ -1,0 +1,29 @@
+<header>
+  <span class="brand">MyBank</span>
+  <a matButton [href]="loginUrl">Entrar</a>
+</header>
+
+<main>
+  <section class="pitch">
+    @if (reason) {
+      <app-notice>{{ reason }}</app-notice>
+    }
+    <h1>Um banco para praticar, com dinheiro de mentira</h1>
+    <p class="muted">
+      Abra sua conta, comece com R$ 1.000,00 fictícios e transfira para outras pessoas do MyBank.
+    </p>
+    <div class="actions">
+      <a matButton="filled" routerLink="/cadastro">Abrir conta</a>
+      <a matButton="outlined" [href]="loginUrl">Já tenho conta</a>
+    </div>
+  </section>
+
+  <section class="example" aria-label="Exemplo de extrato">
+    <p class="muted">Exemplo de extrato</p>
+    <app-entry-list [entries]="example" />
+  </section>
+</main>
+
+<footer class="muted">
+  Projeto de estudo. O MyBank não é uma instituição financeira e não movimenta dinheiro real.
+</footer>

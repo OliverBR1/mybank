@@ -1,0 +1,44 @@
+<header>
+  <a class="brand" routerLink="/inicio">MyBank</a>
+  <nav aria-label="Principal">
+    @for (link of links; track link.path) {
+      <a [routerLink]="link.path" routerLinkActive="active" ariaCurrentWhenActive="page">
+        <mat-icon [svgIcon]="link.icon" />
+        {{ link.label }}
+      </a>
+    }
+  </nav>
+  <button matButton type="button" [disabled]="leaving()" (click)="logout()">
+    <mat-icon svgIcon="logout" />
+    Sair
+  </button>
+</header>
+
+<main>
+  @if (current.problem(); as problem) {
+    <app-notice kind="error">
+      {{ problem.message }}
+      <button matButton type="button" (click)="current.reload()">Tentar de novo</button>
+    </app-notice>
+  }
+  @if (current.account()) {
+    <router-outlet />
+  } @else if (!current.problem()) {
+    @if (current.beingOpened()) {
+      <section class="waiting" role="status">
+        <mat-icon svgIcon="hourglass_empty" />
+        <h1>Estamos criando sua conta</h1>
+        <p class="muted">
+          @if (current.slow()) {
+            Está demorando mais que o normal. Você pode esperar aqui ou voltar mais tarde.
+          } @else {
+            Leva só alguns segundos. Esta página se atualiza sozinha.
+          }
+        </p>
+        <mat-progress-bar mode="indeterminate" aria-label="Criando sua conta" />
+      </section>
+    } @else {
+      <mat-progress-bar mode="indeterminate" aria-label="Carregando sua conta" />
+    }
+  }
+</main>

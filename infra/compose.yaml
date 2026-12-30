@@ -75,6 +75,12 @@ services:
       # Required to run Lambdas. It gives Floci control over the local Docker.
       - /var/run/docker.sock:/var/run/docker.sock
 
+  # The browser should use the gateway, in http://localhost:8080, which brings the site from here.
+  frontend:
+    build: ../frontend
+    ports:
+      - "127.0.0.1:4200:80"
+
   # Creates the topics, queues and Lambdas, then stops. Floci forgets them when it restarts, so run "up" again.
   # Also run it again after building a new version of a Lambda.
   messaging:

@@ -1,0 +1,67 @@
+@if (receipt(); as receipt) {
+  <div class="stack">
+    <mat-icon class="big" svgIcon="check_circle" />
+    <h1 appFocusOnShow>Transferência feita</h1>
+    <p class="value amount">{{ receipt.amount | currency }}</p>
+    <dl>
+      <dt>Para</dt>
+      <dd>{{ receipt.recipientName }}</dd>
+      <dt>Conta</dt>
+      <dd>{{ receipt.destinationNumber }}</dd>
+      <dt>Quando</dt>
+      <dd>{{ receipt.createdAt | date: "d 'de' MMMM 'de' y, HH:mm" }}</dd>
+      <dt>Comprovante</dt>
+      <dd class="id">{{ receipt.id }}</dd>
+    </dl>
+  </div>
+  <div class="actions">
+    <a matButton="filled" routerLink="/inicio">Voltar ao início</a>
+    <button matButton type="button" (click)="startOver()">Nova transferência</button>
+  </div>
+} @else if (review(); as order) {
+  <h1 appFocusOnShow>Confira antes de enviar</h1>
+  <p class="value amount">{{ order.cents / 100 | currency }}</p>
+  <dl>
+    <dt>Para</dt>
+    <dd>{{ order.recipient.holderName }}</dd>
+    <dt>Conta</dt>
+    <dd>{{ order.recipient.number }}</dd>
+  </dl>
+  <p class="muted">Depois de enviada, a transferência não pode ser desfeita.</p>
+  @if (problem()) {
+    <app-notice kind="error">{{ problem() }}</app-notice>
+  }
+  <div class="actions">
+    <button matButton="filled" type="button" [disabled]="sending()" (click)="confirm()">
+      {{ sending() ? 'Enviando…' : 'Confirmar transferência' }}
+    </button>
+    <button matButton type="button" [disabled]="sending()" (click)="edit()">Alterar</button>
+  </div>
+} @else {
+  <h1>Transferir</h1>
+  <form class="stack" [formGroup]="form" (ngSubmit)="continue()">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Conta de destino</mat-label>
+      <input matInput formControlName="destinationNumber" inputmode="numeric" autocomplete="off" />
+      <mat-hint>São 9 números, com ou sem o traço.</mat-hint>
+      <mat-error>{{ errorText(form.controls.destinationNumber) }}</mat-error>
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Valor</mat-label>
+      <input matInput appMoney formControlName="amount" />
+      @if (account(); as account) {
+        <mat-hint>Saldo disponível: {{ account.balance | currency }}</mat-hint>
+      }
+      <mat-error>{{ errorText(form.controls.amount) }}</mat-error>
+    </mat-form-field>
+
+    @if (problem()) {
+      <app-notice kind="error">{{ problem() }}</app-notice>
+    }
+
+    <div class="actions">
+      <button matButton="filled" type="submit" [disabled]="sending()">Continuar</button>
+    </div>
+  </form>
+}

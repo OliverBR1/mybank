@@ -1,0 +1,66 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-width: 68rem;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 0 var(--app-gap);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0;
+}
+
+.brand {
+  font: var(--mat-sys-title-large);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--mat-sys-primary);
+}
+
+main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  align-items: center;
+  gap: 3rem clamp(2rem, 6vw, 5rem);
+  padding: 2rem 0 3rem;
+}
+
+.pitch {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+
+  p {
+    max-width: 34rem;
+    font-size: 1.125rem;
+    line-height: 1.6;
+  }
+}
+
+h1 {
+  font-size: clamp(2.25rem, 6vw, 3.75rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+}
+
+.example {
+  padding: 1.5rem;
+  border-radius: var(--mat-sys-corner-extra-large);
+  background: var(--mat-sys-surface-container-low);
+
+  > p {
+    font: var(--mat-sys-label-large);
+  }
+}
+
+footer {
+  padding: 1.5rem 0;
+  font: var(--mat-sys-body-small);
+}

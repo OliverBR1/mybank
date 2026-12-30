@@ -1,0 +1,43 @@
+@if (account(); as account) {
+  <h1>Olá, {{ firstName() }}</h1>
+
+  <section class="balance" aria-label="Saldo">
+    <div>
+      <p>Saldo disponível</p>
+      <p class="value amount">{{ account.balance | currency }}</p>
+      <p class="number">
+        Conta {{ account.number }}
+        <button
+          matIconButton
+          type="button"
+          aria-label="Copiar número da conta"
+          [cdkCopyToClipboard]="account.number"
+          (cdkCopyToClipboardCopied)="copied($event)"
+        >
+          <mat-icon svgIcon="content_copy" />
+        </button>
+      </p>
+    </div>
+    <a matButton="tonal" routerLink="/transferir">
+      <mat-icon svgIcon="swap_horiz" />
+      Transferir
+    </a>
+  </section>
+}
+
+<section class="latest">
+  <div class="heading">
+    <h2>Últimas movimentações</h2>
+    <a matButton routerLink="/extrato">Ver extrato</a>
+  </div>
+  @if (problem(); as problem) {
+    <app-notice kind="error">
+      {{ problem.message }}
+      <button matButton type="button" (click)="latest.reload()">Tentar de novo</button>
+    </app-notice>
+  } @else if (latest.hasValue()) {
+    <app-entry-list [entries]="latest.value().items" />
+  } @else {
+    <mat-progress-bar mode="indeterminate" aria-label="Carregando movimentações" />
+  }
+</section>

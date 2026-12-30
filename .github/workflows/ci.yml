@@ -24,9 +24,27 @@ jobs:
       # Called through sh because mvnw is not marked as executable in Git.
       - run: sh ./mvnw -B verify
 
-  local-stack:
+  frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run build
+
+  local-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -34,14 +52,36 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: maven
-      # The tests run in the build job.
-      - run: sh ./mvnw -B -pl lambdas/notifications package -DskipTests
-      - run: docker compose -f infra/compose.yaml up -d --wait --quiet-pull
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # The unit and integration tests run in the other jobs.
+      - run: sh ./mvnw -B package -DskipTests
+      - run: docker compose -f infra/compose.yaml up -d --build --wait --quiet-pull
       # "up" does not wait for Terraform to finish creating the topics, queues and Lambda.
       - run: test "$(docker wait mybank-messaging-1)" = 0
       - run: sh infra/verify-notifications.sh
+      - name: Start the services and the gateway
+        run: |
+          for app in services/users services/accounts gateway; do
+            java -jar "$app"/target/*-SNAPSHOT.jar > "$(basename "$app").log" 2>&1 &
+          done
+          for port in 8080 8082 8083; do
+            curl -sS --fail -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors \
+              "http://localhost:$port/actuator/health/readiness"
+          done
+      - name: Run the end-to-end test
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run e2e
       - if: failure()
-        run: docker compose -f infra/compose.yaml logs
+        run: |
+          docker compose -f infra/compose.yaml logs
+          cat users.log accounts.log gateway.log
 
   messaging-smoke-test:
     runs-on: ubuntu-latest

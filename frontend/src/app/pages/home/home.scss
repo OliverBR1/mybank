@@ -1,0 +1,47 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.balance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: clamp(1.25rem, 4vw, 2rem);
+  border-radius: var(--mat-sys-corner-extra-large);
+  background: var(--mat-sys-primary);
+  color: var(--mat-sys-on-primary);
+
+  .value {
+    margin: 0.25rem 0 0.5rem;
+    font-size: clamp(2rem, 9vw, 3.25rem);
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+  }
+
+  .number {
+    display: flex;
+    align-items: center;
+    font: var(--mat-sys-body-medium);
+  }
+
+  [matIconButton] {
+    --mat-icon-button-icon-color: currentColor;
+    --mat-icon-button-icon-size: 1.25rem;
+  }
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+
+  a {
+    flex: none;
+  }
+}

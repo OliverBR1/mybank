@@ -2,12 +2,16 @@ package com.techoliver.gateway;
 
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.http.client.JdkClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.autoconfigure.ClientHttpRequestFactoryBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerRequest;
 import org.springframework.web.servlet.function.ServerResponse;
+
+import java.net.http.HttpClient;
 
 import static org.springframework.cloud.gateway.server.mvc.filter.AfterFilterFunctions.removeResponseHeader;
 import static org.springframework.cloud.gateway.server.mvc.filter.AfterFilterFunctions.rewriteResponseHeader;
@@ -16,9 +20,10 @@ import static org.springframework.cloud.gateway.server.mvc.filter.BeforeFilterFu
 import static org.springframework.cloud.gateway.server.mvc.filter.TokenRelayFilterFunctions.tokenRelay;
 import static org.springframework.cloud.gateway.server.mvc.handler.GatewayRouterFunctions.route;
 import static org.springframework.cloud.gateway.server.mvc.handler.HandlerFunctions.http;
+import static org.springframework.web.servlet.function.RequestPredicates.GET;
 import static org.springframework.web.servlet.function.RequestPredicates.path;
 
-/** Each service is published under /api. A path without a route here is not reachable from outside. */
+/** Each service is published under /api. Every other page belongs to the site. */
 @Configuration
 class RoutesConfig {
 
@@ -30,6 +35,22 @@ class RoutesConfig {
     @Bean
     RouterFunction<ServerResponse> accountsRoute(@Value("${mybank.services.accounts}") String url) {
         return serviceRoute("accounts", "/api/accounts/**", url);
+    }
+
+    /** Same address as the API, so the session cookie works without opening the API to other sites. */
+    @Bean
+    RouterFunction<ServerResponse> siteRoute(@Value("${mybank.site-url}") String url) {
+        return route("site")
+                .route(GET("/**").and(path("/api/**").or(path("/actuator/**")).negate()), http())
+                .before(uri(url))
+                .before(RoutesConfig::replaceCallerHeaders)
+                .build();
+    }
+
+    /** Without this, each call offers to switch to HTTP/2, and the Angular development server hangs up. */
+    @Bean
+    ClientHttpRequestFactoryBuilderCustomizer<JdkClientHttpRequestFactoryBuilder> http1() {
+        return builder -> builder.withHttpClientCustomizer(client -> client.version(HttpClient.Version.HTTP_1_1));
     }
 
     private static RouterFunction<ServerResponse> serviceRoute(String id, String path, String url) {

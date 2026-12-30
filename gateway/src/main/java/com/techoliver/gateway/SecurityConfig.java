@@ -20,16 +20,21 @@ class SecurityConfig {
     SecurityFilterChain securityFilterChain(HttpSecurity http,
                                             KeycloakLogoutHandler keycloakLogout,
                                             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors,
-                                            @Value("${mybank.home-url}") String homeUrl) throws Exception {
+                                            @Value("${mybank.home-url}") String homeUrl,
+                                            @Value("${mybank.login-error-url}") String loginErrorUrl)
+            throws Exception {
         return http
                 .authorizeHttpRequests(requests -> requests
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/users").permitAll()
                         .requestMatchers("/actuator/health/**").permitAll()
+                        .requestMatchers("/api/**", "/actuator/**").authenticated()
+                        // The site. Its pages are public, and the data they show comes from the API.
+                        .requestMatchers(HttpMethod.GET, "/**").permitAll()
                         .anyRequest().authenticated())
                 .oauth2Login(login -> login
                         .defaultSuccessUrl(homeUrl, true)
-                        .failureUrl(homeUrl))
+                        .failureUrl(loginErrorUrl))
                 .logout(logout -> logout
                         .addLogoutHandler(keycloakLogout)
                         .logoutSuccessHandler(new HttpStatusReturningLogoutSuccessHandler(HttpStatus.NO_CONTENT)))

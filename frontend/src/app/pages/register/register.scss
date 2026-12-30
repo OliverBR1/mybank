@@ -1,0 +1,26 @@
+:host {
+  display: block;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 1.25rem var(--app-gap) 3rem;
+}
+
+.brand {
+  display: inline-block;
+  margin-bottom: 2rem;
+  font: var(--mat-sys-title-large);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--mat-sys-primary);
+  text-decoration: none;
+}
+
+.big {
+  width: 3rem;
+  height: 3rem;
+  color: var(--mat-sys-primary);
+}
+
+form {
+  margin-top: 0.5rem;
+}

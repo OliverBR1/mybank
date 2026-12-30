@@ -40,7 +40,10 @@ import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Logs in through a real Keycloak with the project's own realm. A stub stands for the services and records the calls. */
+/**
+ * Logs in through a real Keycloak with the project's own realm. Stubs stand for the services and for the site,
+ * and record the calls.
+ */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @ExtendWith(OutputCaptureExtension.class)
 class GatewayIntegrationTests {
@@ -68,7 +71,9 @@ class GatewayIntegrationTests {
             .waitingFor(Wait.forHttp("/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(3)));
 
     private static final List<ReceivedCall> CALLS = new CopyOnWriteArrayList<>();
+    private static final List<ReceivedCall> SITE_CALLS = new CopyOnWriteArrayList<>();
     private static HttpServer services;
+    private static HttpServer site;
 
     private final Browser browser = new Browser();
 
@@ -79,6 +84,7 @@ class GatewayIntegrationTests {
         registry.add("mybank.keycloak.client-secret", () -> "test-secret");
         registry.add("mybank.services.users", () -> "http://localhost:" + services.getAddress().getPort());
         registry.add("mybank.services.accounts", () -> "http://localhost:" + services.getAddress().getPort());
+        registry.add("mybank.site-url", () -> "http://localhost:" + site.getAddress().getPort());
     }
 
     @BeforeAll
@@ -86,6 +92,9 @@ class GatewayIntegrationTests {
         services = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         services.createContext("/", GatewayIntegrationTests::answerAsService);
         services.start();
+        site = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        site.createContext("/", GatewayIntegrationTests::answerAsSite);
+        site.start();
         KEYCLOAK.start();
         admin().post().uri("/users").contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("username", EMAIL, "email", EMAIL, "firstName", "Maria", "lastName", "Silva",
@@ -97,19 +106,22 @@ class GatewayIntegrationTests {
     @AfterAll
     static void stop() {
         services.stop(0);
+        site.stop(0);
     }
 
     @BeforeEach
     void forgetCalls() {
+        SITE_CALLS.clear();
         CALLS.clear();
     }
 
     @Test
     void logsInAndCallsTheServiceWithATokenTheBrowserNeverSees(CapturedOutput output) {
-        var landing = browser.login();
+        browser.login();
 
-        assertThat(landing.statusCode()).isEqualTo(200);
-        assertThat(landing.body()).contains("Maria Silva");
+        var profile = browser.get("/api/users/me");
+        assertThat(profile.statusCode()).isEqualTo(200);
+        assertThat(profile.body()).contains("Maria Silva");
         assertThat(browser.setCookies(SESSION_COOKIE)).isNotEmpty()
                 .allSatisfy(cookie -> assertThat(cookie).contains("HttpOnly").containsIgnoringCase("SameSite=Lax"));
 
@@ -204,6 +216,7 @@ class GatewayIntegrationTests {
         setAccessTokenLifespan(30);
         try {
             browser.login();
+            assertThat(browser.get("/api/users/me").statusCode()).isEqualTo(200);
             var first = lastCall().authorization();
             assertThat(browser.get("/api/users/me").statusCode()).isEqualTo(200);
             assertThat(lastCall().authorization()).startsWith("Bearer ey").isNotEqualTo(first);
@@ -228,29 +241,81 @@ class GatewayIntegrationTests {
     }
 
     @Test
-    void doesNotPublishOtherPaths() {
-        browser.login();
-        CALLS.clear();
+    void bringsTheSiteWithoutLoginAndWithoutSharingTheSession() {
+        var page = browser.get("/extrato");
 
-        assertThat(browser.get("/users/me").statusCode()).isEqualTo(404);
+        assertThat(page.statusCode()).isEqualTo(200);
+        assertThat(page.body()).isEqualTo("the site");
+        // What the site says about caching wins over the no-store of the API.
+        assertThat(page.headers().allValues("Cache-Control")).containsExactly("no-cache");
+        assertThat(browser.csrfToken()).isNotBlank();
+        assertThat(browser.cookie(SESSION_COOKIE)).isNull();
+
+        browser.login();
+        SITE_CALLS.clear();
+        browser.get("/inicio");
+
+        assertThat(SITE_CALLS).singleElement().satisfies(call -> {
+            assertThat(call.path()).isEqualTo("/inicio");
+            assertThat(call.cookie()).isNull();
+            assertThat(call.authorization()).isNull();
+            assertThat(call.upgrade()).isNull();
+        });
+    }
+
+    @Test
+    void goesBackToThePublicPageWhenTheLoginFails() {
+        var response = browser.get("/login/oauth2/code/keycloak?code=unknown&state=unknown");
+
+        assertThat(response.statusCode()).isEqualTo(302);
+        assertThat(response.headers().firstValue("Location")).hasValueSatisfying(
+                location -> assertThat(location).endsWith("/?aviso=login"));
+    }
+
+    @Test
+    void doesNotPublishOtherPathsOfTheServices() {
+        assertThat(browser.get("/api/other").statusCode()).isEqualTo(401);
+        assertThat(browser.get("/actuator/env").statusCode()).isEqualTo(401);
+
+        browser.login();
+        SITE_CALLS.clear();
+
         assertThat(browser.get("/api/other").statusCode()).isEqualTo(404);
+        assertThat(browser.get("/actuator/env").statusCode()).isEqualTo(404);
+        assertThat(SITE_CALLS).isEmpty();
+        assertThat(browser.get("/users/me").body()).isEqualTo("the site");
         assertThat(CALLS).isEmpty();
         assertThat(new Browser().get("/actuator/health/readiness").statusCode()).isEqualTo(200);
     }
 
-    private record ReceivedCall(String path, String authorization, String cookie, String correlationId, String body) {
+    private record ReceivedCall(String path, String authorization, String cookie, String correlationId, String upgrade,
+                                String body) {
     }
 
     private static ReceivedCall lastCall() {
         return CALLS.getLast();
     }
 
+    private static ReceivedCall received(HttpExchange exchange) throws IOException {
+        var headers = exchange.getRequestHeaders();
+        return new ReceivedCall(exchange.getRequestURI().getPath(), headers.getFirst("Authorization"),
+                headers.getFirst("Cookie"), headers.getFirst("X-Correlation-Id"), headers.getFirst("Upgrade"),
+                new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    private static void answerAsSite(HttpExchange exchange) throws IOException {
+        SITE_CALLS.add(received(exchange));
+        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        var body = "the site".getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(200, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+    }
+
     private static void answerAsService(HttpExchange exchange) throws IOException {
         var headers = exchange.getRequestHeaders();
         var path = exchange.getRequestURI().getPath();
-        CALLS.add(new ReceivedCall(path, headers.getFirst("Authorization"), headers.getFirst("Cookie"),
-                headers.getFirst("X-Correlation-Id"),
-                new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+        CALLS.add(received(exchange));
         if (path.equals("/users/broken")) {
             exchange.close();
             return;
@@ -314,7 +379,7 @@ class GatewayIntegrationTests {
             var landing = follow(send(HttpRequest.newBuilder(URI.create(action.group(1).replace("&amp;", "&")))
                     .header("Content-Type", MediaType.APPLICATION_FORM_URLENCODED_VALUE)
                     .POST(HttpRequest.BodyPublishers.ofString(form))));
-            assertThat(landing.uri()).as("page after the login").isEqualTo(URI.create(GATEWAY + "/api/users/me"));
+            assertThat(landing.uri()).as("page after the login").isEqualTo(URI.create(GATEWAY + "/inicio"));
             return landing;
         }
 
