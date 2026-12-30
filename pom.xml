@@ -11,6 +11,7 @@
 
     <modules>
         <module>gateway</module>
+        <module>services/accounts</module>
         <module>services/users</module>
         <module>infra/smoke-test/lambda</module>
     </modules>

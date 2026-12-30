@@ -6,6 +6,7 @@ import com.techoliver.users.application.port.out.UserRepository;
 import com.techoliver.users.domain.Registration;
 import com.techoliver.users.domain.User;
 import com.techoliver.users.domain.UserAlreadyExistsException;
+import com.techoliver.users.domain.UserRegistered;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -33,7 +34,7 @@ public class RegisterUserService implements RegisterUserUseCase {
 
         var user = registration.toUser(identityProvider.createLogin(registration));
         try {
-            users.save(user);
+            users.save(user, UserRegistered.of(user, clock.instant()));
         } catch (RuntimeException e) {
             undoLogin(user.id(), e);
             throw e;

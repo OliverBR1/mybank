@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Logs in through a real Keycloak with the project's own realm. The users service is a stub that records calls. */
+/** Logs in through a real Keycloak with the project's own realm. A stub stands for the services and records the calls. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @ExtendWith(OutputCaptureExtension.class)
 class GatewayIntegrationTests {
@@ -68,7 +68,7 @@ class GatewayIntegrationTests {
             .waitingFor(Wait.forHttp("/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(3)));
 
     private static final List<ReceivedCall> CALLS = new CopyOnWriteArrayList<>();
-    private static HttpServer usersService;
+    private static HttpServer services;
 
     private final Browser browser = new Browser();
 
@@ -77,14 +77,15 @@ class GatewayIntegrationTests {
         registry.add("server.port", () -> PORT);
         registry.add("mybank.keycloak.realm-url", () -> keycloakUrl() + "/realms/mybank");
         registry.add("mybank.keycloak.client-secret", () -> "test-secret");
-        registry.add("mybank.services.users", () -> "http://localhost:" + usersService.getAddress().getPort());
+        registry.add("mybank.services.users", () -> "http://localhost:" + services.getAddress().getPort());
+        registry.add("mybank.services.accounts", () -> "http://localhost:" + services.getAddress().getPort());
     }
 
     @BeforeAll
     static void start() throws IOException {
-        usersService = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        usersService.createContext("/", GatewayIntegrationTests::answerAsUsersService);
-        usersService.start();
+        services = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        services.createContext("/", GatewayIntegrationTests::answerAsService);
+        services.start();
         KEYCLOAK.start();
         admin().post().uri("/users").contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("username", EMAIL, "email", EMAIL, "firstName", "Maria", "lastName", "Silva",
@@ -95,7 +96,7 @@ class GatewayIntegrationTests {
 
     @AfterAll
     static void stop() {
-        usersService.stop(0);
+        services.stop(0);
     }
 
     @BeforeEach
@@ -119,6 +120,18 @@ class GatewayIntegrationTests {
         assertThat(token).startsWith("ey");
         assertThat(browser.everythingReceivedFromTheGateway()).doesNotContain(token, "access_token", "refresh_token");
         assertThat(output).doesNotContain(token, PASSWORD);
+    }
+
+    @Test
+    void publishesTheAccountsServiceOnlyToWhoIsLoggedIn() {
+        assertThat(browser.get("/api/accounts/me").statusCode()).isEqualTo(401);
+        assertThat(CALLS).isEmpty();
+
+        browser.login();
+
+        assertThat(browser.get("/api/accounts/me").statusCode()).isEqualTo(200);
+        assertThat(lastCall().path()).isEqualTo("/accounts/me");
+        assertThat(lastCall().authorization()).startsWith("Bearer ey");
     }
 
     @Test
@@ -232,7 +245,7 @@ class GatewayIntegrationTests {
         return CALLS.getLast();
     }
 
-    private static void answerAsUsersService(HttpExchange exchange) throws IOException {
+    private static void answerAsService(HttpExchange exchange) throws IOException {
         var headers = exchange.getRequestHeaders();
         var path = exchange.getRequestURI().getPath();
         CALLS.add(new ReceivedCall(path, headers.getFirst("Authorization"), headers.getFirst("Cookie"),

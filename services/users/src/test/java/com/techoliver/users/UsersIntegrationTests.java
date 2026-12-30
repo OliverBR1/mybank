@@ -4,6 +4,7 @@ import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -12,6 +13,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.util.LinkedMultiValueMap;
@@ -21,14 +23,29 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.MountableFile;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sns.SnsClient;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /** Runs the service against a real PostgreSQL and a real Keycloak with the project's own realm. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -48,29 +65,41 @@ class UsersIntegrationTests {
             .withExposedPorts(8080, 9000)
             .waitingFor(Wait.forHttp("/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(3)));
 
+    private static final GenericContainer<?> FLOCI = new GenericContainer<>("floci/floci:2.7.0")
+            .withExposedPorts(4566).waitingFor(Wait.forListeningPort());
+
     private static final String PASSWORD = "a-good-password";
     private static final String TEST_CLIENT = "integration-tests";
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final List<Message> EVENTS = new CopyOnWriteArrayList<>();
 
     /** Returns error responses instead of throwing. */
     private static final RestClient HTTP = RestClient.builder()
             .defaultStatusHandler(status -> true, (request, response) -> { })
             .build();
 
+    private static SqsClient sqs;
+    private static String queueUrl;
+
     @LocalServerPort
     private int port;
+    @Autowired
+    private JdbcClient jdbc;
 
     @DynamicPropertySource
     static void containerProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("mybank.aws.endpoint", UsersIntegrationTests::awsEndpoint);
         registry.add("mybank.keycloak.url", UsersIntegrationTests::keycloakUrl);
         registry.add("spring.security.oauth2.client.registration.keycloak-admin.client-secret", () -> "test-secret");
     }
 
     @BeforeAll
     static void startContainers() {
-        Startables.deepStart(POSTGRES, KEYCLOAK).join();
+        Startables.deepStart(POSTGRES, KEYCLOAK, FLOCI).join();
+        createTopicAndQueue();
         // The realm has no client that logs in with a password, so the tests add their own.
         var response = HTTP.post().uri(keycloakUrl() + "/admin/realms/mybank/clients")
                 .headers(headers -> headers.setBearerAuth(adminToken()))
@@ -127,6 +156,7 @@ class UsersIntegrationTests {
         assertThat(requests.stream().map(CompletableFuture::join))
                 .containsExactlyInAnyOrder(201, 409, 409, 409);
         assertThat(countLogins("race")).isEqualTo(1);
+        assertThat(eventsFor("race")).hasSize(1);
         assertThat(output).doesNotContain("98765432100", PASSWORD);
     }
 
@@ -149,6 +179,55 @@ class UsersIntegrationTests {
 
         assertThat(update.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(account).containsEntry("email", "lia@mybank.test").containsEntry("firstName", "Lia");
+    }
+
+    @Test
+    void publishesTheEventInTheFormatAgreedWithTheOtherServices() throws IOException {
+        var created = register(user("Bia Alves", "bia@mybank.test", "15350946056"));
+
+        var message = eventsFor("bia@mybank.test").getFirst();
+        var event = JSON.readValue(message.body(), Map.class);
+        // The accounts service checks that it can read the same example.
+        var example = JSON.readValue(Files.readString(Path.of("../../contracts/user-registered.json")), Map.class);
+
+        assertThat(event.keySet()).isEqualTo(example.keySet());
+        assertThat(event).containsEntry("userId", created.getBody().get("id"))
+                .containsEntry("name", "Bia Alves").containsEntry("email", "bia@mybank.test");
+        assertThat(Instant.parse((String) event.get("occurredAt"))).isBeforeOrEqualTo(Instant.now());
+        assertThat(message.body()).doesNotContain("15350946056", PASSWORD);
+        assertThat(message.messageAttributes().get("correlationId").stringValue())
+                .isEqualTo(created.getHeaders().getFirst("X-Correlation-Id"));
+    }
+
+    @Test
+    void keepsTheEventUntilSnsIsBack() {
+        var docker = FLOCI.getDockerClient();
+        docker.pauseContainerCmd(FLOCI.getContainerId()).exec();
+        try {
+            assertThat(register(user("Leo Dias", "leo@mybank.test", "86288366757")).getStatusCode())
+                    .isEqualTo(HttpStatus.CREATED);
+            assertThat(pendingEvents()).isEqualTo(1);
+        } finally {
+            docker.unpauseContainerCmd(FLOCI.getContainerId()).exec();
+        }
+
+        assertThat(eventsFor("leo@mybank.test")).isNotEmpty();
+        await().atMost(Duration.ofSeconds(20)).until(() -> pendingEvents() == 0);
+    }
+
+    @Test
+    void savesNothingWhenTheEventCannotBeStored() {
+        jdbc.sql("ALTER TABLE outbox RENAME TO outbox_away").update();
+        try {
+            assertThat(register(user("Gil Nunes", "gil@mybank.test", "71428793860")).getStatusCode())
+                    .isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        } finally {
+            jdbc.sql("ALTER TABLE outbox_away RENAME TO outbox").update();
+        }
+
+        assertThat(jdbc.sql("SELECT count(*) FROM users WHERE email = ?").param("gil@mybank.test")
+                .query(Integer.class).single()).isZero();
+        assertThat(countLogins("gil@mybank.test")).isZero();
     }
 
     @Test
@@ -188,6 +267,44 @@ class UsersIntegrationTests {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getHeaders().getFirst("X-Correlation-Id")).isEqualTo("abc-123");
+    }
+
+    private int pendingEvents() {
+        return jdbc.sql("SELECT count(*) FROM outbox").query(Integer.class).single();
+    }
+
+    /** Waits for the first event about this e-mail, then a little longer for repetitions. */
+    private static List<Message> eventsFor(String email) {
+        await().atMost(Duration.ofSeconds(30)).until(() -> !received(email).isEmpty());
+        return received(email);
+    }
+
+    private static List<Message> received(String email) {
+        EVENTS.addAll(sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10)
+                .waitTimeSeconds(2).messageAttributeNames("All")).messages());
+        return EVENTS.stream().filter(message -> message.body().contains("\"" + email)).toList();
+    }
+
+    private static void createTopicAndQueue() {
+        var credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
+        var endpoint = URI.create(awsEndpoint());
+        // A message stays hidden once received, so the tests never see the same one twice.
+        sqs = SqsClient.builder().region(Region.US_EAST_1).endpointOverride(endpoint)
+                .credentialsProvider(credentials).build();
+        queueUrl = sqs.createQueue(request -> request.queueName("events")
+                .attributes(Map.of(QueueAttributeName.VISIBILITY_TIMEOUT, "600"))).queueUrl();
+        var queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queueUrl)
+                .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+        try (var sns = SnsClient.builder().region(Region.US_EAST_1).endpointOverride(endpoint)
+                .credentialsProvider(credentials).build()) {
+            var topicArn = sns.createTopic(request -> request.name("user-registered")).topicArn();
+            sns.subscribe(request -> request.topicArn(topicArn).protocol("sqs").endpoint(queueArn)
+                    .attributes(Map.of("RawMessageDelivery", "true")));
+        }
+    }
+
+    private static String awsEndpoint() {
+        return "http://localhost:" + FLOCI.getMappedPort(4566);
     }
 
     private static Map<String, Object> user(String name, String email, String document) {

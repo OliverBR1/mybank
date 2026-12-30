@@ -27,6 +27,11 @@ class RoutesConfig {
         return serviceRoute("users", "/api/users/**", url);
     }
 
+    @Bean
+    RouterFunction<ServerResponse> accountsRoute(@Value("${mybank.services.accounts}") String url) {
+        return serviceRoute("accounts", "/api/accounts/**", url);
+    }
+
     private static RouterFunction<ServerResponse> serviceRoute(String id, String path, String url) {
         return route(id)
                 .route(path(path), http())

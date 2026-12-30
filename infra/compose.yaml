@@ -75,5 +75,26 @@ services:
       # Required to run Lambdas. It gives Floci control over the local Docker.
       - /var/run/docker.sock:/var/run/docker.sock
 
+  # Creates the topics and queues, then stops. Floci forgets them when it restarts, so run "up" again.
+  messaging:
+    image: hashicorp/terraform:1.17.3
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["terraform init -input=false && terraform apply -auto-approve -input=false"]
+    working_dir: /terraform
+    environment:
+      # Keeps the provider cached between runs, but not the state: looking for resources that Floci has
+      # forgotten takes longer than creating them, and creating one that exists changes nothing.
+      TF_DATA_DIR: /tmp/terraform
+      TF_CLI_ARGS_apply: -state=/state/local.tfstate
+    tmpfs:
+      - /state
+    volumes:
+      - terraform-data:/tmp/terraform
+      - ./terraform:/terraform
+    depends_on:
+      floci:
+        condition: service_healthy
+
 volumes:
   postgres-data:
+  terraform-data:

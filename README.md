@@ -8,7 +8,10 @@ Banco digital de estudo, com dinheiro fictício.
 |---|---|
 | `gateway` | Entrada única do sistema: login, sessão e rotas para os serviços (Spring Cloud Gateway) |
 | `services/users` | Serviço de cadastro e perfil (Java 21, Spring Boot) |
+| `services/accounts` | Serviço de contas e saldo (Java 21, Spring Boot) |
+| `contracts` | Exemplos dos eventos trocados entre os serviços, usados nos testes dos dois lados |
 | `infra` | Ambiente local em Docker Compose e realm do Keycloak |
+| `infra/terraform` | Tópicos e filas da mensageria |
 | `infra/smoke-test` | Teste do fluxo SNS → SQS → Lambda → DLQ no Floci |
 
 ## Requisitos
@@ -37,11 +40,13 @@ docker compose -f infra/compose.yaml down
 
 As senhas padrão estão em `infra/compose.yaml` e servem só para desenvolvimento. Para trocá-las,
 defina as variáveis em `infra/.env` antes da primeira subida: os bancos só são criados uma vez.
-O Floci guarda tudo em memória, então filas e tópicos somem quando ele reinicia.
+O Terraform cria os tópicos e as filas no Floci depois que o ambiente sobe, o que leva cerca de um minuto (mais na
+primeira vez, por causa do download). O Floci guarda tudo em memória: se ele reiniciar, rode o `up` de novo. Os
+serviços podem ser iniciados antes disso, porque tentam de novo até a mensageria responder.
 
 ## Gateway
 
-É a única entrada para os serviços, em http://localhost:8080. Com o ambiente local e o serviço `users` no ar:
+É a única entrada para os serviços, em http://localhost:8080. Com o ambiente local e os serviços no ar:
 
 ```
 ./mvnw -pl gateway spring-boot:run
@@ -53,6 +58,7 @@ O Floci guarda tudo em memória, então filas e tópicos somem quando ele reinic
 | `POST /logout` | Com CSRF | Encerra a sessão no gateway e no Keycloak (204) |
 | `POST /api/users` | Público, com CSRF | Encaminha para `POST /users` |
 | `/api/users/**` | Com sessão | Encaminha para o serviço `users` |
+| `/api/accounts/**` | Com sessão | Encaminha para o serviço `accounts` |
 | `GET /actuator/health` | Público | Informa se o gateway está no ar |
 
 - **Sessão:** o login fica no cookie `MYBANK_SESSION`, que o JavaScript não lê. Os tokens do Keycloak ficam
@@ -82,18 +88,41 @@ Com o ambiente local no ar, o serviço responde em http://localhost:8082. Para o
 A senha vai direto para o Keycloak e não é gravada no nosso banco. O primeiro login envia um e-mail de
 verificação, que chega no Mailpit.
 
-O código segue a arquitetura hexagonal, verificada por `ArchitectureTests`:
+Cada cadastro grava, na mesma transação, o evento `UserRegistered` na tabela `outbox`. Um processo do próprio serviço
+envia os eventos ao SNS e só os apaga depois do envio, então nenhum se perde se a mensageria estiver fora do ar.
+
+Os serviços seguem a arquitetura hexagonal, verificada por `ArchitectureTests`:
 
 | Pacote | Conteúdo |
 |---|---|
 | `domain` | Regras de negócio em Java puro |
 | `application` | Casos de uso e portas |
-| `adapters` | Web, PostgreSQL e Keycloak |
+| `adapters` | Web, PostgreSQL, Keycloak e mensageria |
 | `config` | Montagem dos casos de uso e segurança |
 
 O realm em `infra/keycloak/mybank-realm.json` só é importado quando ainda não existe. Para aplicar mudanças
 nesse arquivo, apague o ambiente com `docker compose -f infra/compose.yaml down -v`, o que também apaga os
 bancos locais.
+
+## Serviço `accounts`
+
+Com o ambiente local no ar, o serviço responde em http://localhost:8083:
+
+```
+./mvnw -pl services/accounts spring-boot:run
+```
+
+| Rota | Acesso | Resultado |
+|---|---|---|
+| `GET /accounts/me` | Token do Keycloak | Mostra número, titular e saldo da conta de quem está logado |
+| `GET /actuator/health` | Público | Informa se o serviço está no ar |
+
+A conta é aberta quando o evento `UserRegistered` chega: `users` → SNS → SQS → `accounts`. Isso leva cerca de um
+segundo, e até lá a rota responde 404. A conta começa com R$ 1.000,00, registrados como um lançamento de crédito.
+Um evento repetido não abre outra conta. Depois de cinco falhas, a mensagem vai para a fila
+`accounts-user-registered-dlq`.
+
+Os lançamentos nunca mudam: o banco recusa alterações e exclusões.
 
 ## Teste de mensageria
 

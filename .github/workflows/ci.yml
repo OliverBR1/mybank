@@ -30,6 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker compose -f infra/compose.yaml up -d --wait --quiet-pull
+      # "up" does not wait for Terraform to finish creating the topics and queues.
+      - run: test "$(docker wait mybank-messaging-1)" = 0
       - if: failure()
         run: docker compose -f infra/compose.yaml logs
 
