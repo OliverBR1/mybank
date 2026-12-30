@@ -1,0 +1,14 @@
+{
+  "eventId": "5f1d3c52-7a0e-4c55-8f0c-2b9c6f3a1d47",
+  "occurredAt": "2026-12-29T12:00:00Z",
+  "transferId": "c2a4b6d8-1e3f-4a5b-9c7d-8e9f0a1b2c3d",
+  "amount": 150.00,
+  "sender": {
+    "name": "Maria Silva",
+    "email": "maria@mybank.test"
+  },
+  "recipient": {
+    "name": "João Souza",
+    "email": "joao@mybank.test"
+  }
+}

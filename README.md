@@ -8,7 +8,7 @@ Banco digital de estudo, com dinheiro fictício.
 |---|---|
 | `gateway` | Entrada única do sistema: login, sessão e rotas para os serviços (Spring Cloud Gateway) |
 | `services/users` | Serviço de cadastro e perfil (Java 21, Spring Boot) |
-| `services/accounts` | Serviço de contas e saldo (Java 21, Spring Boot) |
+| `services/accounts` | Serviço de contas, transferências e extrato (Java 21, Spring Boot) |
 | `contracts` | Exemplos dos eventos trocados entre os serviços, usados nos testes dos dois lados |
 | `infra` | Ambiente local em Docker Compose e realm do Keycloak |
 | `infra/terraform` | Tópicos e filas da mensageria |
@@ -115,6 +115,9 @@ Com o ambiente local no ar, o serviço responde em http://localhost:8083:
 | Rota | Acesso | Resultado |
 |---|---|---|
 | `GET /accounts/me` | Token do Keycloak | Mostra número, titular e saldo da conta de quem está logado |
+| `GET /accounts/me/statement` | Token do Keycloak | Mostra o extrato, em páginas e por período |
+| `GET /accounts/recipients/{number}` | Token do Keycloak | Mostra quem é o titular de uma conta, para confirmar o destino |
+| `POST /accounts/me/transfers` | Token do Keycloak | Transfere para outra conta |
 | `GET /actuator/health` | Público | Informa se o serviço está no ar |
 
 A conta é aberta quando o evento `UserRegistered` chega: `users` → SNS → SQS → `accounts`. Isso leva cerca de um
@@ -122,7 +125,34 @@ segundo, e até lá a rota responde 404. A conta começa com R$ 1.000,00, regist
 Um evento repetido não abre outra conta. Depois de cinco falhas, a mensagem vai para a fila
 `accounts-user-registered-dlq`.
 
-Os lançamentos nunca mudam: o banco recusa alterações e exclusões.
+Lançamentos e transferências nunca mudam: o banco recusa alterações e exclusões.
+
+### Transferências
+
+```
+POST /accounts/me/transfers
+Idempotency-Key: 3f0c2a51-6f0e-4a43-9d1b-0d7c5b8e2a10
+
+{"destinationNumber": "12345674-1", "amount": 150.25}
+```
+
+- **Confirmação:** antes de enviar, `GET /accounts/recipients/{number}` mostra quem vai receber, com o nome
+  parcialmente mascarado ("Maria S.").
+- **Clique duplo:** quem chama gera um UUID por transferência e o envia em `Idempotency-Key`. Repetir o pedido com a
+  mesma chave devolve o primeiro comprovante, sem mover dinheiro de novo. Usar a chave com outro destino ou valor
+  resulta em 422. Um pedido recusado não gasta a chave.
+- **Valores:** a partir de R$ 0,01 e até o saldo. Saldo insuficiente ou transferência para a própria conta
+  resultam em 422.
+- **Consistência:** os dois saldos, os dois lançamentos e o evento são gravados na mesma transação, com as duas contas
+  bloqueadas sempre na mesma ordem.
+- **Evento:** cada transferência publica `TransferCompleted` no SNS, pela tabela `outbox`, como em `users`. Ainda não
+  há fila nesse tópico: ela virá com a Lambda de notificação.
+
+### Extrato
+
+`GET /accounts/me/statement?from=2026-12-01&to=2026-12-31&page=0&size=20` devolve os lançamentos do mais novo para o
+mais antigo. Todos os parâmetros são opcionais. Os dois dias entram no período, no horário de Brasília, e cada página
+tem até 100 lançamentos.
 
 ## Teste de mensageria
 

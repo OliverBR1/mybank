@@ -25,4 +25,19 @@ public record Account(UUID id, UUID userId, String holderName, String holderEmai
     public static Account open(UUID userId, String holderName, String holderEmail, AccountNumber number) {
         return new Account(UUID.randomUUID(), userId, holderName, holderEmail, number, INITIAL_BALANCE);
     }
+
+    Account withdraw(TransferAmount amount) {
+        if (balance.compareTo(amount.value()) < 0) {
+            throw new InsufficientBalanceException();
+        }
+        return withBalance(balance.subtract(amount.value()));
+    }
+
+    Account deposit(TransferAmount amount) {
+        return withBalance(balance.add(amount.value()));
+    }
+
+    private Account withBalance(BigDecimal newBalance) {
+        return new Account(id, userId, holderName, holderEmail, number, newBalance);
+    }
 }
