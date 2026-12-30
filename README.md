@@ -7,7 +7,7 @@ Banco digital de estudo, com dinheiro fictício.
 | Pasta | Conteúdo |
 |---|---|
 | `services/users` | Serviço de cadastro e perfil (Java 21, Spring Boot) |
-| `infra` | Ambiente local em Docker Compose |
+| `infra` | Ambiente local em Docker Compose e realm do Keycloak |
 | `infra/smoke-test` | Teste do fluxo SNS → SQS → Lambda → DLQ no Floci |
 
 ## Requisitos
@@ -37,6 +37,36 @@ docker compose -f infra/compose.yaml down
 As senhas padrão estão em `infra/compose.yaml` e servem só para desenvolvimento. Para trocá-las,
 defina as variáveis em `infra/.env` antes da primeira subida: os bancos só são criados uma vez.
 O Floci guarda tudo em memória, então filas e tópicos somem quando ele reinicia.
+
+## Serviço `users`
+
+Com o ambiente local no ar, o serviço responde em http://localhost:8082:
+
+```
+./mvnw -pl services/users spring-boot:run
+```
+
+| Rota | Acesso | Resultado |
+|---|---|---|
+| `POST /users` | Público | Cadastra o usuário (`name`, `email`, `document`, `birthDate` e `password`) |
+| `GET /users/me` | Token do Keycloak | Mostra o perfil de quem está logado |
+| `GET /actuator/health` | Público | Informa se o serviço está no ar |
+
+A senha vai direto para o Keycloak e não é gravada no nosso banco. O primeiro login envia um e-mail de
+verificação, que chega no Mailpit.
+
+O código segue a arquitetura hexagonal, verificada por `ArchitectureTests`:
+
+| Pacote | Conteúdo |
+|---|---|
+| `domain` | Regras de negócio em Java puro |
+| `application` | Casos de uso e portas |
+| `adapters` | Web, PostgreSQL e Keycloak |
+| `config` | Montagem dos casos de uso e segurança |
+
+O realm em `infra/keycloak/mybank-realm.json` só é importado quando ainda não existe. Para aplicar mudanças
+nesse arquivo, apague o ambiente com `docker compose -f infra/compose.yaml down -v`, o que também apaga os
+bancos locais.
 
 ## Teste de mensageria
 

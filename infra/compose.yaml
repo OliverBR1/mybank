@@ -24,7 +24,7 @@ services:
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.4
-    command: start-dev
+    command: start-dev --import-realm
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
@@ -33,9 +33,13 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       KC_HEALTH_ENABLED: "true"
+      USERS_SERVICE_CLIENT_SECRET: ${USERS_SERVICE_CLIENT_SECRET:-users-service}
     ports:
       # 8080 is reserved for the gateway.
       - "127.0.0.1:8081:8080"
+    volumes:
+      # Imported only when the realm does not exist yet.
+      - ./keycloak/mybank-realm.json:/opt/keycloak/data/import/mybank-realm.json:ro
     depends_on:
       postgres:
         condition: service_healthy
