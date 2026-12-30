@@ -43,6 +43,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -147,14 +149,17 @@ class UsersIntegrationTests {
 
     @Test
     void simultaneousRegistrationsWithTheSameDocumentLeaveASingleLogin(CapturedOutput output) {
-        var requests = List.of("race1@mybank.test", "race2@mybank.test", "race3@mybank.test", "race4@mybank.test")
-                .stream()
-                .map(email -> CompletableFuture.supplyAsync(
-                        () -> register(user("Rui Costa", email, "98765432100")).getStatusCode().value()))
-                .toList();
+        // Own threads: the service runs in this process and its HTTP client needs the common pool, which
+        // these blocking calls would use up on a machine with few CPUs.
+        try (var threads = Executors.newFixedThreadPool(4)) {
+            var requests = Stream.of("race1@mybank.test", "race2@mybank.test", "race3@mybank.test", "race4@mybank.test")
+                    .map(email -> CompletableFuture.supplyAsync(
+                            () -> register(user("Rui Costa", email, "98765432100")).getStatusCode().value(), threads))
+                    .toList();
 
-        assertThat(requests.stream().map(CompletableFuture::join))
-                .containsExactlyInAnyOrder(201, 409, 409, 409);
+            assertThat(requests.stream().map(CompletableFuture::join))
+                    .containsExactlyInAnyOrder(201, 409, 409, 409);
+        }
         assertThat(countLogins("race")).isEqualTo(1);
         assertThat(eventsFor("race")).hasSize(1);
         assertThat(output).doesNotContain("98765432100", PASSWORD);
@@ -206,13 +211,13 @@ class UsersIntegrationTests {
         try {
             assertThat(register(user("Leo Dias", "leo@mybank.test", "86288366757")).getStatusCode())
                     .isEqualTo(HttpStatus.CREATED);
-            assertThat(pendingEvents()).isEqualTo(1);
+            assertThat(pendingEvents("leo@mybank.test")).isEqualTo(1);
         } finally {
             docker.unpauseContainerCmd(FLOCI.getContainerId()).exec();
         }
 
         assertThat(eventsFor("leo@mybank.test")).isNotEmpty();
-        await().atMost(Duration.ofSeconds(20)).until(() -> pendingEvents() == 0);
+        await().atMost(Duration.ofSeconds(20)).until(() -> pendingEvents("leo@mybank.test") == 0);
     }
 
     @Test
@@ -269,8 +274,9 @@ class UsersIntegrationTests {
         assertThat(response.getHeaders().getFirst("X-Correlation-Id")).isEqualTo("abc-123");
     }
 
-    private int pendingEvents() {
-        return jdbc.sql("SELECT count(*) FROM outbox").query(Integer.class).single();
+    private int pendingEvents(String email) {
+        return jdbc.sql("SELECT count(*) FROM outbox WHERE payload LIKE ?").param("%" + email + "%")
+                .query(Integer.class).single();
     }
 
     /** Waits for the first event about this e-mail, then a little longer for repetitions. */
