@@ -15,6 +15,7 @@ Banco digital de estudo, com dinheiro fictício.
 | `infra` | Ambiente local em Docker Compose e realm do Keycloak |
 | `infra/terraform` | Tópicos, filas e Lambda da mensageria |
 | `infra/smoke-test` | Teste do fluxo SNS → SQS → Lambda → DLQ no Floci |
+| `infra/load-test` | Teste de carga da página inicial, com k6 |
 
 ## Requisitos
 
@@ -42,6 +43,7 @@ em **http://localhost:8080**.
 |---|---|
 | PostgreSQL (bancos `users`, `accounts` e `keycloak`) | `localhost:5432` |
 | Keycloak | http://localhost:8081 |
+| Redis (sessões do gateway) | `localhost:6379` |
 | Mailpit | http://localhost:8025 (SMTP em `localhost:1025`) |
 | Floci (AWS) | http://localhost:4566 |
 | Arquivos do site (abra pelo gateway) | http://localhost:4200 |
@@ -79,8 +81,21 @@ a mensageria responder.
 - **Depois do login:** o navegador vai para `HOME_URL` (`/inicio`) ou, se o login falhar, para `LOGIN_ERROR_URL`.
 - **Mesmo endereço:** o site e a API saem do gateway, então o cookie funciona sem liberar a API para outros sites (CORS).
 
-As sessões ficam na memória: reiniciar o gateway encerra todas, e mais de uma instância exigiria um armazenamento
-compartilhado.
+### Sessões no Redis
+
+As sessões ficam no Redis (`REDIS_HOST`, `REDIS_PORT` e `REDIS_PASSWORD`), acessado com o Jedis. Por isso, reiniciar o
+gateway não encerra o login de ninguém, e várias instâncias podem atender a mesma pessoa.
+
+- **Só sessões:** saldo, transferências e extrato vêm sempre do PostgreSQL.
+- **Redis fora do ar:** a API responde 503 em até cerca de 1 segundo, e o login volta para `LOGIN_ERROR_URL`. As páginas
+  públicas continuam no ar. `/actuator/health` acusa o problema, mas `/actuator/health/readiness` não.
+- **Redis reiniciado:** todos precisam entrar de novo. Nada é gravado em disco.
+- **Memória cheia (128 MB no ambiente local):** o Redis recusa gravações em vez de apagar sessões. Até liberar espaço,
+  logins novos falham e a API responde 503 também para quem já entrou, porque cada chamada renova o prazo da sessão.
+- **Sessão ilegível**, como uma gravada por outra versão do Spring: conta como expirada.
+- **Segurança:** a sessão contém os tokens do usuário e o segredo do cliente `gateway` no Keycloak. Fora do ambiente
+  local, use TLS, rede privada e uma senha forte. Se trocar esse segredo, apague as sessões.
+
 
 ## Serviço `users`
 
@@ -243,3 +258,29 @@ Usa um Floci próprio e descartável, sem afetar o ambiente local.
 docker compose -f infra/smoke-test/compose.yaml run --rm verify
 docker compose -f infra/smoke-test/compose.yaml down
 ```
+
+## Teste de carga
+
+Mede as chamadas da página inicial (conta e extrato) pelo gateway. Com o ambiente local, os serviços e o gateway no ar:
+
+```
+docker run --rm -v "${PWD}/infra/load-test:/t:ro" grafana/k6:2.4.0 run /t/sessions.js
+```
+
+O teste cria um usuário no ambiente local e leva cerca de um minuto. No Linux, acrescente `--network host` antes da
+imagem e `-e HOST=localhost` depois de `run`. Ele não roda no CI, onde os tempos variam demais.
+
+### Sessão em memória ou no Redis
+
+Medido em 30/12/2026, com 100 visitas por segundo, 20 sessões e três rodadas alternadas de cada versão, tudo na mesma
+máquina com Windows e Docker Desktop. A tabela mostra o resultado do meio das três rodadas e, entre parênteses, o menor
+e o maior.
+
+| Chamada | Mediana em memória | Mediana no Redis | p95 em memória | p95 no Redis |
+|---|---|---|---|---|
+| Conta | 8 ms (7 a 10) | 16 ms (16 a 19) | 59 ms (24 a 78) | 44 ms (43 a 73) |
+| Extrato | 13 ms (11 a 15) | 23 ms (23 a 26) | 75 ms (34 a 103) | 60 ms (56 a 99) |
+
+O Redis não deixa o sistema mais rápido: cada chamada ficou de 8 a 10 ms mais lenta na mediana. São 6 comandos por
+chamada, e cada ida e volta ao contêiner leva cerca de 1,2 ms neste ambiente. O p95 variou demais entre as rodadas para
+comparar. O ganho é manter o login quando o gateway reinicia e poder usar várias instâncias.

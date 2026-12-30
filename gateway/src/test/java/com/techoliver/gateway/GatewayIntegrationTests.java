@@ -7,9 +7,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -18,6 +23,7 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.MountableFile;
 
 import java.io.IOException;
@@ -33,6 +39,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -70,16 +77,28 @@ class GatewayIntegrationTests {
             .withExposedPorts(8080, 9000)
             .waitingFor(Wait.forHttp("/health/ready").forPort(9000).withStartupTimeout(Duration.ofMinutes(3)));
 
+    // Keep the version in sync with infra/compose.yaml.
+    private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:8.12.2-alpine")
+            .withCommand("redis-server", "--requirepass", "test-secret", "--maxmemory-policy", "noeviction")
+            .withExposedPorts(6379);
+
     private static final List<ReceivedCall> CALLS = new CopyOnWriteArrayList<>();
     private static final List<ReceivedCall> SITE_CALLS = new CopyOnWriteArrayList<>();
+    private static volatile Runnable duringTheCall = () -> { };
     private static HttpServer services;
     private static HttpServer site;
+
+    @Autowired
+    private StringRedisTemplate redis;
 
     private final Browser browser = new Browser();
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("server.port", () -> PORT);
+        registry.add("spring.data.redis.host", REDIS::getHost);
+        registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
+        registry.add("spring.data.redis.password", () -> "test-secret");
         registry.add("mybank.keycloak.realm-url", () -> keycloakUrl() + "/realms/mybank");
         registry.add("mybank.keycloak.client-secret", () -> "test-secret");
         registry.add("mybank.services.users", () -> "http://localhost:" + services.getAddress().getPort());
@@ -95,7 +114,7 @@ class GatewayIntegrationTests {
         site = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         site.createContext("/", GatewayIntegrationTests::answerAsSite);
         site.start();
-        KEYCLOAK.start();
+        Startables.deepStart(KEYCLOAK, REDIS).join();
         admin().post().uri("/users").contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("username", EMAIL, "email", EMAIL, "firstName", "Maria", "lastName", "Silva",
                         "enabled", true, "emailVerified", true,
@@ -288,8 +307,129 @@ class GatewayIntegrationTests {
         assertThat(new Browser().get("/actuator/health/readiness").statusCode()).isEqualTo(200);
     }
 
+    @Test
+    void theSessionWorksInAnotherGatewayAndOutlivesIt() {
+        browser.login();
+
+        try (var another = anotherGateway()) {
+            assertThat(browser.get(another, "/api/users/me").statusCode()).isEqualTo(200);
+            assertThat(lastCall().authorization()).startsWith("Bearer ey");
+        }
+        try (var restarted = anotherGateway()) {
+            assertThat(browser.get(restarted, "/api/users/me").statusCode()).isEqualTo(200);
+
+            assertThat(browser.post("/logout", "", browser.csrfToken()).statusCode()).isEqualTo(204);
+            assertThat(browser.get(restarted, "/api/users/me").statusCode()).isEqualTo(401);
+        }
+    }
+
+    @Test
+    void theSessionExpiresInRedisAfterTheIdleTime() {
+        browser.login();
+        browser.get("/api/users/me");
+
+        assertThat(redis.getExpire(sessionKey())).isBetween(880L, 900L);
+    }
+
+    @Test
+    void asksForTheLoginAgainWhenTheSessionCannotBeRead() {
+        browser.login();
+        redis.opsForHash().put(sessionKey(), "sessionAttr:SPRING_SECURITY_CONTEXT", "from another version");
+
+        assertThat(browser.get("/api/users/me").statusCode()).isEqualTo(401);
+        assertThat(redis.hasKey(sessionKey())).isFalse();
+
+        // Without the login page, because the Keycloak session goes on.
+        assertThat(browser.openLogin().uri()).isEqualTo(URI.create(GATEWAY + "/inicio"));
+        assertThat(browser.get("/api/users/me").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void answers401WhenTheSessionEndsDuringTheCall() {
+        browser.login();
+        duringTheCall = () -> redis.delete(sessionKey());
+        try {
+            var response = browser.get("/api/users/me");
+
+            assertThat(response.statusCode()).isEqualTo(401);
+            assertThat(response.body()).contains("Entre na sua conta").doesNotContain("Maria Silva");
+        } finally {
+            duringTheCall = () -> { };
+        }
+        assertThat(browser.get("/api/users/me").statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void onlyThePublicPagesWorkWhileRedisDoesNotAnswer() {
+        browser.login();
+        var docker = REDIS.getDockerClient();
+        docker.pauseContainerCmd(REDIS.getContainerId()).exec();
+        try {
+            var start = System.nanoTime();
+            var response = browser.get("/api/users/me");
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(3));
+            assertThat(response.statusCode()).isEqualTo(503);
+            assertThat(response.headers().firstValue("Content-Type")).contains("application/problem+json");
+            assertThat(response.headers().firstValue("X-Correlation-Id")).isPresent();
+            assertThat(response.body()).contains("Serviço indisponível");
+
+            assertThat(browser.get("/extrato").body()).isEqualTo("the site");
+            assertLoginFails(browser);
+            assertLoginFails(new Browser());
+            assertThat(browser.get("/actuator/health/readiness").statusCode()).isEqualTo(200);
+            assertThat(browser.get("/actuator/health").statusCode()).isEqualTo(503);
+        } finally {
+            docker.unpauseContainerCmd(REDIS.getContainerId()).exec();
+        }
+
+        assertThat(browser.get("/api/users/me").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void keepsTheSessionsWhenTheMemoryOfRedisIsFull() {
+        browser.login();
+        setRedisMemory("1");
+        try {
+            assertLoginFails(new Browser());
+        } finally {
+            setRedisMemory("0");
+        }
+
+        assertThat(browser.get("/api/users/me").statusCode()).isEqualTo(200);
+    }
+
     private record ReceivedCall(String path, String authorization, String cookie, String correlationId, String upgrade,
                                 String body) {
+    }
+
+    private static ConfigurableApplicationContext anotherGateway() {
+        return new SpringApplicationBuilder(GatewayApplication.class).run(
+                "--server.port=0",
+                "--spring.data.redis.host=" + REDIS.getHost(),
+                "--spring.data.redis.port=" + REDIS.getFirstMappedPort(),
+                "--spring.data.redis.password=test-secret",
+                "--mybank.keycloak.realm-url=" + keycloakUrl() + "/realms/mybank",
+                "--mybank.keycloak.client-secret=test-secret",
+                "--mybank.services.users=http://localhost:" + services.getAddress().getPort());
+    }
+
+    private String sessionKey() {
+        var id = new String(Base64.getDecoder().decode(browser.cookie(SESSION_COOKIE)), StandardCharsets.UTF_8);
+        return "spring:session:sessions:" + id;
+    }
+
+    private void setRedisMemory(String bytes) {
+        redis.execute((RedisCallback<Void>) connection -> {
+            connection.serverCommands().setConfig("maxmemory", bytes);
+            return null;
+        });
+    }
+
+    private static void assertLoginFails(Browser browser) {
+        var response = browser.get("/oauth2/authorization/keycloak");
+        assertThat(response.statusCode()).isEqualTo(302);
+        assertThat(response.headers().firstValue("Location")).hasValueSatisfying(
+                location -> assertThat(location).endsWith("/?aviso=login"));
     }
 
     private static ReceivedCall lastCall() {
@@ -316,6 +456,7 @@ class GatewayIntegrationTests {
         var headers = exchange.getRequestHeaders();
         var path = exchange.getRequestURI().getPath();
         CALLS.add(received(exchange));
+        duringTheCall.run();
         if (path.equals("/users/broken")) {
             exchange.close();
             return;
@@ -385,6 +526,11 @@ class GatewayIntegrationTests {
 
         HttpResponse<String> get(String path) {
             return send(HttpRequest.newBuilder(URI.create(GATEWAY + path)));
+        }
+
+        HttpResponse<String> get(ConfigurableApplicationContext gateway, String path) {
+            var port = gateway.getEnvironment().getProperty("local.server.port");
+            return send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)));
         }
 
         HttpResponse<String> post(String path, String body, String csrfToken, String... headers) {

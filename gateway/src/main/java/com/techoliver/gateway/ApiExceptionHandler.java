@@ -54,6 +54,12 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return unavailable();
     }
 
+    /** Already logged by the filter. */
+    @ExceptionHandler
+    ProblemDetail handle(SessionFailureFilter.SessionStoreUnavailableException e) {
+        return unavailable();
+    }
+
     private static ProblemDetail loginRequired() {
         return ProblemDetail.forStatusAndDetail(HttpStatus.UNAUTHORIZED, "Entre na sua conta para continuar.");
     }

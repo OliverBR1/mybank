@@ -40,7 +40,9 @@ class UserRegisteredListener implements SmartLifecycle {
 
     @Override
     public void start() {
-        worker = Thread.ofPlatform().name("user-registered-listener").start(this::listen);
+        // Assigned before the start, because the thread ends when it finds no worker.
+        worker = Thread.ofPlatform().name("user-registered-listener").unstarted(this::listen);
+        worker.start();
     }
 
     @Override
