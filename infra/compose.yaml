@@ -87,9 +87,14 @@ services:
 
   mailpit:
     image: axllent/mailpit:v1.35.1
+    environment:
+      # Without this, the messages disappear when the container restarts.
+      MP_DATABASE: /data/mailpit.db
     ports:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
+    volumes:
+      - mailpit-data:/data
 
   floci:
     image: floci/floci:2.7.0
@@ -138,4 +143,5 @@ services:
 
 volumes:
   postgres-data:
+  mailpit-data:
   terraform-data:

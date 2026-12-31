@@ -42,7 +42,10 @@
       "publicClient": false,
       "secret": "${GATEWAY_CLIENT_SECRET}",
       "baseUrl": "${GATEWAY_URL:http://localhost:8080}/oauth2/authorization/keycloak",
-      "redirectUris": ["${GATEWAY_URL:http://localhost:8080}/login/oauth2/code/keycloak"],
+      "redirectUris": [
+        "${GATEWAY_URL:http://localhost:8080}/login/oauth2/code/keycloak",
+        "http://127.0.0.1:8080/login/oauth2/code/keycloak"
+      ],
       "webOrigins": [],
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
