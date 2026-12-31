@@ -128,7 +128,7 @@ Os serviços seguem a arquitetura hexagonal, verificada por `ArchitectureTests`:
 
 O realm em `infra/keycloak/mybank-realm.json` só é importado quando ainda não existe. Para aplicar mudanças
 nesse arquivo, apague o ambiente com `docker compose -f infra/compose.yaml down -v`, o que também apaga os
-bancos locais.
+bancos locais e os e-mails do Mailpit.
 
 ## Serviço `accounts`
 
